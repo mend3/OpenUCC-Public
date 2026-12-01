@@ -188,6 +188,42 @@ struct Lexer {
   void expect(const std::string& s) {
     if (!accept(s)) error("Expected '" + s + "', found '" + token.text + "'");
   }
+  void skipRawBlock(const std::string& what) {
+    if (token.quote || token.text != "{") error("Missing '{' in " + what);
+    int depth = 1;
+    while (depth) {
+      if (at >= source.size()) error("Unterminated " + what);
+      if (starts("//")) {
+        while (at < source.size() && get() != '\n') {
+        }
+        continue;
+      }
+      if (starts("/*")) {
+        get();
+        get();
+        while (at < source.size() && !starts("*/")) get();
+        if (at >= source.size()) error("Unterminated comment in " + what);
+        get();
+        get();
+        continue;
+      }
+      char c = get();
+      if (c == '"' || c == '\'') {
+        while (at < source.size()) {
+          char d = get();
+          if (d == '\\' && at < source.size())
+            get();
+          else if (d == c || d == '\n')
+            break;
+        }
+      } else if (c == '{') {
+        ++depth;
+      } else if (c == '}') {
+        --depth;
+      }
+    }
+    next();
+  }
   std::string identifier() {
     auto s = token.text;
     if (token.quote || s.empty() ||
@@ -3076,6 +3112,11 @@ struct Parser {
     }
     l.expect(";");
     while (!l.end()) {
+      if (l.accept("cpptext")) {
+        if (currentState) l.error("Invalid cpptext block");
+        l.skipRawBlock("cpptext");
+        continue;
+      }
       if (l.accept("replication")) {
         if (currentState || !c.replication.empty())
           l.error("Invalid replication block");
@@ -4029,7 +4070,7 @@ struct Emitter {
   }
 };
 Bytes structure(int super, int next, int children, int name,
-                const Emitter& code, bool cls) {
+                const Emitter& code, bool cls, bool cppText) {
   Bytes b;
   if (!cls) index(b, 0);
   index(b, super);
@@ -4037,7 +4078,7 @@ Bytes structure(int super, int next, int children, int name,
   index(b, 0);
   index(b, children);
   index(b, name);
-  index(b, 0);
+  if (cppText) index(b, 0);
   u32(b, 0xffffffff);
   u32(b, 0xffffffff);
   u32(b, code.pc);
@@ -4439,6 +4480,10 @@ Package compile(const std::vector<std::pair<std::string, Bytes>>& sources,
     std::vector<std::string> scopes;
     std::string scope;
     while (!header.end()) {
+      if (header.accept("cpptext")) {
+        header.skipRawBlock("cpptext");
+        continue;
+      }
       if (header.accept("struct")) {
         Structure item;
         item.name = header.identifier();
@@ -4864,7 +4909,8 @@ Package compile(const std::vector<std::pair<std::string, Bytes>>& sources,
       replicationCode.expr(rule.condition);
     }
     auto b = structure(c.super, 0, fields.empty() ? 0 : fields[0],
-                       p.intern(c.name), replicationCode, true);
+                       p.intern(c.name), replicationCode, true,
+                       p.version >= 120);
     u32(b, std::uint32_t(c.probe));
     u32(b, std::uint32_t(c.probe >> 32));
     b.insert(b.end(), 8, 255);
@@ -4902,7 +4948,7 @@ Package compile(const std::vector<std::pair<std::string, Bytes>>& sources,
       save(item.id, imports.nativeClass("Core", "Struct"), super, item.outer,
            item.name,
            structure(super, next[item.id], members.empty() ? 0 : members[0],
-                     p.intern(item.name), {}, false));
+                     p.intern(item.name), {}, false, p.version >= 120));
       for (auto& field : item.fields)
         property(field, item.id, next[field.id], field.flags);
     }
@@ -4957,7 +5003,8 @@ Package compile(const std::vector<std::pair<std::string, Bytes>>& sources,
       }
       auto data = structure(state.super, next[state.id],
                             members.empty() ? 0 : members[0],
-                            p.intern(state.name), e, false);
+                            p.intern(state.name), e, false,
+                            p.version >= 120);
       u32(data, std::uint32_t(state.probe));
       u32(data, std::uint32_t(state.probe >> 32));
       u32(data, std::uint32_t(state.ignore));
@@ -5007,7 +5054,7 @@ Package compile(const std::vector<std::pair<std::string, Bytes>>& sources,
       }
       auto data = structure(f.super, next[f.id], vars.empty() ? 0 : vars[0].id,
                             p.intern(f.friendly.empty() ? f.name : f.friendly),
-                            e, false);
+                            e, false, p.version >= 120);
       u16(data, std::uint16_t(f.native));
       data.push_back(std::uint8_t(f.precedence));
       u32(data, (f.flags & 0xe0000 ? 0 : 0x00020000) | f.inheritedFlags |

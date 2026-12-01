@@ -2125,6 +2125,52 @@ int main() {
     auto unsupported = bytes;
     unsupported[4] = 134;
     rejects([&] { Package::parse(unsupported); });
+    {
+      auto legacyCore = core;
+      legacyCore.version = 118;
+      legacyCore.licensee = 0;
+      Bytes legacyObject;
+      for (int i = 0; i < 5; ++i) index(legacyObject, 0);
+      legacyObject.insert(legacyObject.end(), objectMetadata.begin() + 6,
+                          objectMetadata.end());
+      legacyCore.exports[0].payload = legacyObject;
+      std::string source =
+          "class Legacy extends Object;\n"
+          "cpptext\n{\n#if defined(X)\n"
+          "  void F() { const char* s = \"}\"; char c = '{'; } // }\n"
+          "  /* { */\n#endif\n}\n"
+          "struct Pair { var int A; };\n"
+          "function int Same(int x) { local int v; v = x; return v; }\n"
+          "function Reset() {}\n"
+          "state Idle { function Reset() {} }\n";
+      auto legacy = Package::parse(
+          compile({{"Legacy.uc", Bytes(source.begin(), source.end())}},
+                  legacyCore)
+              .serialize());
+      check(legacy.version == 118 && legacy.licensee == 0,
+            "118 output profile lost");
+      int functions = 0, structs = 0, states = 0, classes = 0;
+      for (int id = 1; id <= int(legacy.exports.size()); ++id) {
+        auto kind = legacy.kind(id);
+        if (kind == "Function") {
+          functionInfo(legacy, id);
+          ++functions;
+        } else if (kind == "Struct") {
+          structInfo(legacy, id);
+          ++structs;
+        } else if (kind == "State") {
+          stateInfo(legacy, id);
+          ++states;
+        } else if (kind == "Class") {
+          classInfo(legacy, id);
+          ++classes;
+        }
+      }
+      check(functions == 3 && structs == 1 && states == 1 && classes == 1,
+            "118 struct headers do not read back");
+      rejects([&] { build("class Raw extends Object; cpptext void F();"); });
+      rejects([&] { build("class Raw extends Object; cpptext { void F() {"); });
+    }
     std::cout << "PASS: compact indices, containers, compiler types/control "
                  "flow, negative inputs\n";
     return 0;

@@ -297,7 +297,7 @@ NativeInfo functionInfo(const Package& p, int id) {
   auto child = r.index();
   p.ref(child);
   auto friendly = r.index();
-  p.ref(r.index());
+  if (p.version >= 120) p.ref(r.index());
   r.take(8);
   auto size = r.i32();
   ScriptReader reader{p, r};
@@ -341,7 +341,7 @@ StructInfo structInfo(const Package& p, int id) {
   p.ref(r.index());
   auto child = r.index();
   p.name(r.index());
-  p.ref(r.index());
+  if (p.version >= 120) p.ref(r.index());
   r.take(8);
   auto size = r.i32();
   ScriptReader script{p, r};
@@ -395,7 +395,7 @@ StateInfo stateInfo(const Package& p, int id) {
   p.ref(r.index());
   info.children = r.index();
   p.name(r.index());
-  p.ref(r.index());
+  if (p.version >= 120) p.ref(r.index());
   r.take(8);
   auto size = r.i32();
   ScriptReader script{p, r};
@@ -415,7 +415,7 @@ ClassInfo classHeader(const Package& p, int id, Reader& r) {
   if (p.kind(id) != "Class") throw std::runtime_error("Expected class export");
   for (int i = 0; i < 4; ++i) p.ref(r.index());
   p.name(r.index());
-  p.ref(r.index());
+  if (p.version >= 120) p.ref(r.index());
   r.take(8);
   auto size = r.i32();
   ScriptReader script{p, r};
