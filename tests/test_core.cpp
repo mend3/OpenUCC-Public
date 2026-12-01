@@ -1340,6 +1340,21 @@ int main() {
       }
       check(found, "Missing empty name test function");
     }
+    {
+      auto bare = build(
+          "class N extends Object; var name A; var name B[2]; "
+          "defaultproperties { A=walk B(1)=run }");
+      std::map<std::string, std::string> seen;
+      for (const auto& tag : classDefaults(bare, 1)) {
+        if (tag.kind != 6) continue;
+        Reader r{tag.data};
+        seen[tag.name + "[" + std::to_string(tag.subscript) + "]"] =
+            bare.name(r.index());
+      }
+      check(seen.size() == 2 && seen.begin()->second == "walk" &&
+                std::next(seen.begin())->second == "run",
+            "Unquoted name default not read as a name");
+    }
     auto rebuiltOperator = rebuildOperator(
         "native(130) final static operator(30) bool &&(bool A, skip bool B);");
     auto operatorInfo = functionInfo(rebuiltOperator, 2);

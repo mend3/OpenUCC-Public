@@ -1847,6 +1847,15 @@ struct Parser {
           return Value{type, int(i)};
         }
     }
+    if (type == Type::Name && !l.token.quote && !l.token.text.empty() &&
+        ((l.token.text[0] >= 'A' && l.token.text[0] <= 'Z') ||
+         (l.token.text[0] >= 'a' && l.token.text[0] <= 'z') ||
+         l.token.text[0] == '_')) {
+      Value value{Type::Name};
+      value.text = l.token.text;
+      l.next();
+      return value;
+    }
     if (type.kind != Type::Struct) return defaultValue(valueLiteral(), type);
     Value value{type};
     value.text = loadStruct(type).name;
