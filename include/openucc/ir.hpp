@@ -83,6 +83,7 @@ struct Expr {
   bool indexed = false;
   int arrayOp = 0;
   int objectOp = 0;
+  Type castClass = Type::Void;
   std::shared_ptr<Expr> context;
   bool defaultRef = false;
   bool implicitOuterCall = false;

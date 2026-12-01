@@ -1071,6 +1071,31 @@ int main() {
     checkScript("A.Halt",
                 {0x2f, 0x61, 0x30, 0x16, 10, 0, 6, 10, 0, 0x31, 0x30, 4, 0x0b});
     checkScript("A.Check", {9, 2, 0, 0x27, 4, 0x0b});
+    {
+      std::string target = "class B extends Object;";
+      std::string user =
+          "class A extends Object; function Object Get(){return None;} "
+          "function Up(){local Object o; o = B(Get());}";
+      auto upcast = compile({{"B.uc", Bytes(target.begin(), target.end())},
+                             {"A.uc", Bytes(user.begin(), user.end())}},
+                            core);
+      bool found = false;
+      for (std::size_t i = 0; i < upcast.exports.size(); ++i) {
+        if (upcast.ref(int(i) + 1) != "A.Up") continue;
+        Reader r{upcast.exports[i].payload};
+        for (int j = 0; j < 7; ++j) r.index();
+        r.u32();
+        r.u32();
+        r.u32();
+        check(r.byte() == 0x0f && r.byte() == 0x00, "Upcast fixture layout");
+        r.index();
+        check(r.byte() == 0x2e, "Upcast fixture is not a dynamic cast");
+        check(upcast.ref(r.index()) == "B",
+              "Implicit upcast rewrote the dynamic cast class");
+        found = true;
+      }
+      check(found, "Missing upcast test function");
+    }
     rejects([&] {
       build(
           "class A extends Object; function Plain(); "
@@ -1221,6 +1246,100 @@ int main() {
       return compile({{"Object.uc", Bytes(source.begin(), source.end())}},
                      operatorReference, "Core");
     };
+    {
+      auto arithmetic = build(
+          "class Object extends Core.Object; "
+          "native(173) final static function float Percent_FloatFloat(float "
+          "A, float B); "
+          "native(146) final static function int Add_IntInt(int A, int B); "
+          "native(174) final static function float Add_FloatFloat(float A, "
+          "float B);");
+      arithmetic.exports[0].super = 0;
+      arithmetic.exports[0].payload[0] = 0;
+      auto makeOperator = [&](const std::string& path,
+                              const std::string& symbol, int precedence) {
+        for (std::size_t i = 0; i < arithmetic.exports.size(); ++i) {
+          if (arithmetic.ref(int(i) + 1) != path) continue;
+          auto& bytes = arithmetic.exports[i].payload;
+          Reader r{bytes};
+          for (int j = 0; j < 5; ++j) r.index();
+          int friendly = arithmetic.intern(symbol);
+          check(friendly < 64, "Small arithmetic operator name index");
+          bytes[r.pos] = std::uint8_t(friendly);
+          bytes[bytes.size() - 5] = std::uint8_t(precedence);
+          for (int k = 0; k < 4; ++k)
+            bytes[bytes.size() - 4 + k] = std::uint8_t(0x23401u >> (8 * k));
+          return;
+        }
+        throw std::runtime_error("Missing arithmetic operator " + path);
+      };
+      makeOperator("Object.Percent_FloatFloat", "%", 18);
+      makeOperator("Object.Add_IntInt", "+", 20);
+      makeOperator("Object.Add_FloatFloat", "+", 20);
+      std::string source =
+          "class P extends Object; var int M; "
+          "function F(){M = (M % 13) + 1;}";
+      auto coerced =
+          compile({{"P.uc", Bytes(source.begin(), source.end())}}, arithmetic);
+      bool found = false;
+      for (std::size_t i = 0; i < coerced.exports.size(); ++i) {
+        if (coerced.ref(int(i) + 1) != "P.F") continue;
+        Reader r{coerced.exports[i].payload};
+        for (int j = 0; j < 7; ++j) r.index();
+        r.u32();
+        r.u32();
+        r.u32();
+        check(r.byte() == 0x0f && r.byte() == 0x01, "Coercion fixture layout");
+        r.index();
+        check(r.byte() == 146,
+              "Leading parenthesis ignored the assignment's required type");
+        found = true;
+      }
+      check(found, "Missing coercion test function");
+    }
+    {
+      auto shadow = build(
+          "class S extends Object; enum E { E_A, E_Notice }; "
+          "const E_NOTICE = 10113; function SetID(int V){} function Show(E "
+          "T){} function F(){SetID(E_NOTICE); Show(E_Notice);}");
+      bool found = false;
+      for (std::size_t i = 0; i < shadow.exports.size(); ++i) {
+        if (shadow.ref(int(i) + 1) != "S.F") continue;
+        Reader r{shadow.exports[i].payload};
+        for (int j = 0; j < 7; ++j) r.index();
+        r.u32();
+        r.u32();
+        r.u32();
+        check(r.byte() == 0x1b, "Constant shadow fixture layout");
+        r.index();
+        check(r.byte() == 0x1d && r.u32() == 10113,
+              "An unhinted name resolved to an enum value before a const");
+        found = true;
+      }
+      check(found, "Missing constant shadow test function");
+    }
+    {
+      auto empty = build(
+          "class N extends Object; var name Tag; function F(){Tag = '';} "
+          "defaultproperties { Tag='' }");
+      for (const auto& entry : empty.names)
+        check(!entry.text.empty(), "Empty name literal interned as a name");
+      bool found = false;
+      for (std::size_t i = 0; i < empty.exports.size(); ++i) {
+        if (empty.ref(int(i) + 1) != "N.F") continue;
+        Reader r{empty.exports[i].payload};
+        for (int j = 0; j < 7; ++j) r.index();
+        r.u32();
+        r.u32();
+        r.u32();
+        check(r.byte() == 0x0f && r.byte() == 0x01, "Empty name fixture layout");
+        r.index();
+        check(r.byte() == 0x21 && empty.name(r.index()) == "None",
+              "Empty name literal is not None");
+        found = true;
+      }
+      check(found, "Missing empty name test function");
+    }
     auto rebuiltOperator = rebuildOperator(
         "native(130) final static operator(30) bool &&(bool A, skip bool B);");
     auto operatorInfo = functionInfo(rebuiltOperator, 2);

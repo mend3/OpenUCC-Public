@@ -666,6 +666,16 @@ struct Parser {
     return value;
   }
   std::optional<Value> findNamedConstant(const std::string& name) {
+    for (const auto* owner = &c; owner; owner = owner->parent)
+      for (const auto& item : owner->constants)
+        if (lower(item.name) == lower(name)) return item.value;
+    auto inherited = target.member(c.base, name);
+    if (inherited) {
+      const auto& package = target.packages[inherited->package].data;
+      if (package.kind(inherited->id) == "Const") {
+        return importedConstant(*inherited);
+      }
+    }
     for (const auto* owner = &c; owner; owner = owner->parent) {
       std::optional<Value> match;
       for (const auto& item : owner->enums)
@@ -694,16 +704,6 @@ struct Parser {
             }
         }
       if (match) return match;
-    }
-    for (const auto* owner = &c; owner; owner = owner->parent)
-      for (const auto& item : owner->constants)
-        if (lower(item.name) == lower(name)) return item.value;
-    auto inherited = target.member(c.base, name);
-    if (inherited) {
-      const auto& package = target.packages[inherited->package].data;
-      if (package.kind(inherited->id) == "Const") {
-        return importedConstant(*inherited);
-      }
     }
     return {};
   }
@@ -1733,6 +1733,7 @@ struct Parser {
       Expr result;
       result.type = to;
       result.objectOp = to.kind == Type::Class ? 0x13 : 0x2e;
+      result.castClass = to;
       result.args.push_back(std::move(e));
       return result;
     }
@@ -2509,7 +2510,8 @@ struct Parser {
           if (!(param.flags & 0x10))
             l.error("Required argument omitted: " + param.name);
         } else {
-          arg = expression(0, argumentType, argumentType.dimension() > 1);
+          arg = expression(0, argumentType, argumentType.dimension() > 1,
+                           !(param.flags & 0x100));
           if (iterator && i == 0 && param.type.kind == Type::Class &&
               arg.type.kind == Type::Class && !arg.type.isArray())
             iteratorClass = Type::named(Type::Object, arg.type.identity());
@@ -2677,7 +2679,7 @@ struct Parser {
     }
   }
   Expr expression(int minimum = 0, Type expected = Type::Void,
-                  bool arrayArgument = false) {
+                  bool arrayArgument = false, bool required = false) {
     struct RestoreArrayArgument {
       bool& target;
       bool saved;
@@ -2693,7 +2695,18 @@ struct Parser {
       expectedEnum = expected.kind == Type::Enum && !expected.isArray()
                          ? expected
                          : Type::Void;
-    auto lhs = postfix(atom());
+    Expr lhs;
+    if (required && expected != Type::Void && l.is("(")) {
+      l.next();
+      auto inner = expression(0, expected, false, true);
+      l.expect(")");
+      if (inner.type != expected && expected.kind != Type::Enum &&
+          conversionCost(inner, expected) >= 0)
+        inner = convert(std::move(inner), expected);
+      lhs = postfix(std::move(inner));
+    } else {
+      lhs = postfix(atom());
+    }
     for (;;) {
       int binding = -1;
       auto symbol = l.token.text;
@@ -2736,7 +2749,7 @@ struct Parser {
       if (!s.lhs.ref || !s.lhs.writable)
         l.error("Assignment requires a writable variable");
       s.kind = Statement::Assign;
-      s.rhs = convert(expression(0, s.lhs.type), s.lhs.type);
+      s.rhs = convert(expression(0, s.lhs.type, false, true), s.lhs.type);
     } else {
       if (!hasCall(s.lhs)) l.error("Expected assignment or function call");
       s.kind = Statement::Evaluate;
@@ -2810,7 +2823,7 @@ struct Parser {
         Statement arm{};
         arm.kind = Statement::Case;
         if (l.accept("case"))
-          arm.rhs = convert(expression(0, type), type);
+          arm.rhs = convert(expression(0, type, false, true), type);
         else {
           l.expect("default");
           sawDefault = true;
@@ -2832,7 +2845,7 @@ struct Parser {
     }
     if (l.accept("return")) {
       s.kind = Statement::Return;
-      if (!l.is(";")) s.rhs = expression(0, f->type);
+      if (!l.is(";")) s.rhs = expression(0, f->type, false, true);
       s.rhs = convert(std::move(s.rhs), f->type);
       l.expect(";");
       return s;
@@ -3821,7 +3834,7 @@ struct Emitter {
       if (e.objectOp == 0x36 && e.type == Type::Bool) byte(0x2d);
       byte(std::uint8_t(e.objectOp));
       if (e.objectOp == 0x2e || e.objectOp == 0x13) {
-        reference(typeReference(e.type));
+        reference(typeReference(e.castClass));
         expr(e.args.at(0));
       } else if (e.objectOp == 0x20)
         reference(e.ref ? e.ref
@@ -3907,7 +3920,7 @@ struct Emitter {
       pc += 4;
     } else if (e.type == Type::Name) {
       byte(0x21);
-      reference(package->intern(e.text));
+      reference(package->intern(e.text.empty() ? "None" : e.text));
     } else if (e.type == Type::String) {
       auto units = utf16(e.text);
       if (std::all_of(units.begin(), units.end(),
@@ -4159,7 +4172,7 @@ Bytes scalarData(const Value& v, Package& package, int& kind,
       break;
     case Type::Name:
       kind = 6;
-      index(data, package.intern(v.text));
+      index(data, package.intern(v.text.empty() ? "None" : v.text));
       break;
     case Type::Object:
       kind = 5;
